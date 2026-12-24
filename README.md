@@ -2,8 +2,8 @@
 
 *Production-grade authentication, OAuth 2.1 + PKCE, and active breach defense — built to solve operational security gaps missing in standard auth platforms.*
 
-[![Live App](https://img.shields.io/badge/Live_App-Vercel-0969da?style=for-the-badge&logo=vercel&logoColor=white)](https://YOUR-AEGIS-APP.vercel.app)
-[![API Docs](https://img.shields.io/badge/Swagger_API-Render-1a7f37?style=for-the-badge&logo=fastapi&logoColor=white)](https://YOUR-AEGIS-API.onrender.com/docs)
+[![Live App](https://img.shields.io/badge/Live_App-Vercel-0969da?style=for-the-badge&logo=vercel&logoColor=white)](https://aegis-auth-pi.vercel.app)
+[![API Docs](https://img.shields.io/badge/Swagger_API-Render-1a7f37?style=for-the-badge&logo=fastapi&logoColor=white)](https://aegis-auth-h2d3.onrender.com/docs)
 [![React](https://img.shields.io/badge/React-TypeScript_Vite-06b6d4?style=for-the-badge&logo=react&logoColor=white)](./frontend)
 [![Python](https://img.shields.io/badge/FastAPI-Pytest_Verified-f59e0b?style=for-the-badge&logo=python&logoColor=white)](./backend/tests)
 
@@ -11,14 +11,13 @@
 
 ### Live 30-Second Walkthrough
 
-<!-- Drag and drop your recorded MP4/screen capture directly into the GitHub README editor to auto-generate the video URL below -->
-https://github.com/user-attachments/assets/REPLACE-WITH-YOUR-VIDEO-ID
+<!-- Drag and drop your recorded MP4 walkthrough directly into the GitHub README editor to replace this line -->
 
 <details>
 <summary>View Static Console & Zero-Trust Lab Screenshots</summary>
 
-![AegisAuth Sign-In & Token Inspector](./screenshot-overview.png)
-![AegisAuth Zero-Trust Security Lab](./screenshot-zerotrust.png)
+![AegisAuth Console Overview](./screenshot-overview.png)
+![AegisAuth Zero-Trust Lab](./screenshot-zerotrust.png)
 
 </details>
 
@@ -85,11 +84,12 @@ pip install -r requirements.txt
 Create a `.env` file inside `backend/` with your cloud credentials:
 ```env
 DATABASE_URL=your_neon_postgresql_url
-UPSTASH_REDIS_REST_URL=your_upstash_redis_rest_url
-UPSTASH_REDIS_REST_TOKEN=your_upstash_redis_token
+REDIS_URL=your_upstash_rediss_url
 ISSUER_URL=http://localhost:8000
 FRONTEND_ORIGIN=http://localhost:5173
 ALLOWED_ORIGINS=http://localhost:5173
+ACCESS_TOKEN_EXPIRE_MINUTES=15
+REFRESH_TOKEN_EXPIRE_DAYS=14
 ```
 
 Start the API server:
