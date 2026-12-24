@@ -1,0 +1,25 @@
+# Secrets & Keys (NEVER commit)
+.env
+*.env
+backend/.env
+frontend/.env
+backend/keys/
+keys/
+*.pem
+
+# Python
+.venv/
+backend/.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+node_modules/
+frontend/dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
