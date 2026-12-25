@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, KeyRound, Lock, LogOut, Moon, RefreshCw, ScrollText, Shield, ShieldAlert, Sun } from "lucide-react";
 import AuthView from "./components/AuthView";
 import AuditRbacTab from "./components/AuditRbacTab";
@@ -6,7 +6,7 @@ import Logo from "./components/Logo";
 import OAuthTab from "./components/OAuthTab";
 import SecuritySessionsTab from "./components/SecuritySessionsTab";
 import ZeroTrustTab from "./components/ZeroTrustTab";
-import { apiFetch } from "./lib/api";
+import { apiFetch, configureAuthBridge } from "./lib/api";
 import { decodeJwtParts } from "./lib/pkce";
 
 type Tab = "overview" | "oauth" | "security" | "zerotrust" | "audit";
@@ -37,6 +37,34 @@ export default function App() {
   const [anomalyBanner, setAnomalyBanner] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [statusErr, setStatusErr] = useState("");
+
+  const handleClearSession = useCallback(() => {
+    sessionStorage.removeItem("aegis_access");
+    sessionStorage.removeItem("aegis_refresh");
+    setToken(null);
+    setRefreshToken(null);
+    setPrevRefresh(null);
+    setUser(null);
+    setAnomalyBanner(false);
+    setView("login");
+    setTab("overview");
+    window.history.replaceState(null, "", "#/login");
+  }, []);
+
+  useEffect(() => {
+    configureAuthBridge({
+      getRefreshToken: () => sessionStorage.getItem("aegis_refresh"),
+      onTokensUpdated: (newAccess, newRefresh) => {
+        sessionStorage.setItem("aegis_access", newAccess);
+        sessionStorage.setItem("aegis_refresh", newRefresh);
+        setToken(newAccess);
+        setRefreshToken(newRefresh);
+      },
+      onAuthExpired: () => {
+        handleClearSession();
+      },
+    });
+  }, [handleClearSession]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -70,7 +98,7 @@ export default function App() {
     };
   }, [token, tab]);
 
-  async function loadUser(accessToken: string) {
+  const loadUser = useCallback(async (accessToken: string) => {
     try {
       const [me, jwkData] = await Promise.all([
         apiFetch("/auth/me", { token: accessToken }),
@@ -81,11 +109,11 @@ export default function App() {
     } catch {
       handleClearSession();
     }
-  }
+  }, [handleClearSession]);
 
   useEffect(() => {
     if (token) loadUser(token);
-  }, [token]);
+  }, [token, loadUser]);
 
   function navigateTab(nextTab: Tab) {
     setTab(nextTab);
@@ -111,19 +139,6 @@ export default function App() {
   function handleTokenUpdated(newAccessToken: string) {
     sessionStorage.setItem("aegis_access", newAccessToken);
     setToken(newAccessToken);
-  }
-
-  function handleClearSession() {
-    sessionStorage.removeItem("aegis_access");
-    sessionStorage.removeItem("aegis_refresh");
-    setToken(null);
-    setRefreshToken(null);
-    setPrevRefresh(null);
-    setUser(null);
-    setAnomalyBanner(false);
-    setView("login");
-    setTab("overview");
-    window.history.replaceState(null, "", "#/login");
   }
 
   async function handleLogout() {

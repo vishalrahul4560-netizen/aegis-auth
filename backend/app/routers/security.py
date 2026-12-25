@@ -364,11 +364,13 @@ async def passkey_login_complete(
     )
     await db.commit()
 
+    is_https = settings.FRONTEND_ORIGIN.startswith("https://")
     response.set_cookie(
         key="aegis_refresh",
         value=raw_refresh,
         httponly=True,
-        samesite="lax",
+        secure=is_https,
+        samesite="none" if is_https else "lax",
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
     )
     return {

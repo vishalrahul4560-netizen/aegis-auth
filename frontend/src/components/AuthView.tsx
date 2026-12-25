@@ -6,9 +6,24 @@ import Logo from "./Logo";
 
 const GEO_PRESETS = [
   { label: "Localhost (Default)", city: "Localhost", lat: "", lon: "" },
-  { label: "Chennai, IN", city: "Chennai", lat: "13.0827", lon: "80.2707" },
+  { label: "Chennai, India", city: "Chennai", lat: "13.0827", lon: "80.2707" },
+  { label: "Bengaluru, India", city: "Bengaluru", lat: "12.9716", lon: "77.5946" },
+  { label: "Mumbai, India", city: "Mumbai", lat: "19.0760", lon: "72.8777" },
+  { label: "New Delhi, India", city: "New Delhi", lat: "28.6139", lon: "77.2090" },
+  { label: "Singapore, SG", city: "Singapore", lat: "1.3521", lon: "103.8198" },
+  { label: "Dubai, UAE", city: "Dubai", lat: "25.2048", lon: "55.2708" },
+  { label: "Tokyo, Japan", city: "Tokyo", lat: "35.6762", lon: "139.6503" },
+  { label: "Seoul, South Korea", city: "Seoul", lat: "37.5665", lon: "126.9780" },
+  { label: "Sydney, Australia", city: "Sydney", lat: "-33.8688", lon: "151.2093" },
   { label: "London, UK", city: "London", lat: "51.5072", lon: "-0.1276" },
-  { label: "New York, US", city: "New York", lat: "40.7128", lon: "-74.0060" },
+  { label: "Frankfurt, Germany", city: "Frankfurt", lat: "50.1109", lon: "8.6821" },
+  { label: "Paris, France", city: "Paris", lat: "48.8566", lon: "2.3522" },
+  { label: "Amsterdam, Netherlands", city: "Amsterdam", lat: "52.3676", lon: "4.9041" },
+  { label: "New York, USA", city: "New York", lat: "40.7128", lon: "-74.0060" },
+  { label: "San Francisco, USA", city: "San Francisco", lat: "37.7749", lon: "-122.4194" },
+  { label: "Toronto, Canada", city: "Toronto", lat: "43.6532", lon: "-79.3832" },
+  { label: "São Paulo, Brazil", city: "São Paulo", lat: "-23.5505", lon: "-46.6333" },
+  { label: "Johannesburg, South Africa", city: "Johannesburg", lat: "-26.2041", lon: "28.0473" },
 ];
 
 type Props = {
@@ -107,31 +122,31 @@ export default function AuthView({ theme, onToggleTheme, onAuthenticated }: Prop
   }
 
   async function handlePasskeyLogin() {
-  if (!email.trim()) {
-    setError("Type your email in the Email address field above first, then click Passkey.");
-    return;
+    if (!email.trim()) {
+      setError("Type your email in the Email address field above first, then click Passkey.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setBusy(true);
+    try {
+      const options = await apiFetch("/security/passkeys/login/begin", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      const credential = await getPasskeyAssertion(options);
+      const res = await apiFetch("/security/passkeys/login/complete", {
+        method: "POST",
+        extraHeaders: geoHeaders(),
+        body: JSON.stringify({ email, credential }),
+      });
+      onAuthenticated(res.access_token, res.refresh_token, Boolean(res.anomaly_detected));
+    } catch (err: any) {
+      setError(err.message || "Passkey sign-in failed");
+    } finally {
+      setBusy(false);
+    }
   }
-  setError("");
-  setNotice("");
-  setBusy(true);
-  try {
-    const options = await apiFetch("/security/passkeys/login/begin", {
-      method: "POST",
-      body: JSON.stringify({ email }),
-    });
-    const credential = await getPasskeyAssertion(options);
-    const res = await apiFetch("/security/passkeys/login/complete", {
-      method: "POST",
-      extraHeaders: geoHeaders(),
-      body: JSON.stringify({ email, credential }),
-    });
-    onAuthenticated(res.access_token, res.refresh_token, Boolean(res.anomaly_detected));
-  } catch (err: any) {
-    setError(err.message || "Passkey sign-in failed");
-  } finally {
-    setBusy(false);
-  }
-}
 
   async function handleDemoLogin() {
     setError("");

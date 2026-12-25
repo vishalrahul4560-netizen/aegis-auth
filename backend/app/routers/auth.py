@@ -1,4 +1,5 @@
 import asyncio
+import math
 import re
 import secrets
 import uuid
@@ -7,7 +8,7 @@ import jwt
 import pyotp
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, update
+from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.audit import record_login_geo, write_audit_log
@@ -21,7 +22,15 @@ from app.core.security import (
     verify_password,
 )
 from app.db import get_db
-from app.models import OAuthClient, OrgMembership, Organization, RecoveryCode, RefreshSession, User
+from app.models import (
+    LoginEvent,
+    OAuthClient,
+    OrgMembership,
+    Organization,
+    RecoveryCode,
+    RefreshSession,
+    User,
+)
 from app.schemas.auth import LoginReq, RefreshReq, RegisterReq, TokenRes, UserRes
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -41,6 +50,40 @@ def _parse_geo(request: Request) -> tuple[str, float | None, float | None]:
     except ValueError:
         lat, lon = None, None
     return city, lat, lon
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    earth_radius_km = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dphi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    )
+    return 2 * earth_radius_km * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def _set_refresh_cookie(response: Response, token: str) -> None:
+    is_https = settings.FRONTEND_ORIGIN.startswith("https://")
+    response.set_cookie(
+        key="aegis_refresh",
+        value=token,
+        httponly=True,
+        secure=is_https,
+        samesite="none" if is_https else "lax",
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    is_https = settings.FRONTEND_ORIGIN.startswith("https://")
+    response.delete_cookie(
+        key="aegis_refresh",
+        httponly=True,
+        secure=is_https,
+        samesite="none" if is_https else "lax",
+    )
 
 
 async def _safe_rate_limit(key: str, limit: int, window_sec: int) -> bool:
@@ -117,6 +160,7 @@ async def login(body: LoginReq, request: Request, response: Response, db: AsyncS
         await db.commit()
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    used_recovery_code: RecoveryCode | None = None
     if user.mfa_enabled:
         if not body.mfa_code:
             raise HTTPException(status_code=401, detail="MFA_REQUIRED", headers={"X-MFA-Required": "true"})
@@ -135,14 +179,76 @@ async def login(body: LoginReq, request: Request, response: Response, db: AsyncS
                 await write_audit_log(db, event_type="auth.mfa_failed", user_id=user.id, ip_address=ip)
                 await db.commit()
                 raise HTTPException(status_code=401, detail="Invalid MFA or recovery code")
-            rec.used = True
+            used_recovery_code = rec
 
     mem = await db.scalar(select(OrgMembership).where(OrgMembership.user_id == user.id))
     org_id = str(mem.org_id) if mem else None
     role = mem.role if mem else None
 
+    now = datetime.now(timezone.utc)
     city, lat, lon = _parse_geo(request)
-    geo_event = await record_login_geo(db, user.id, mem.org_id if mem else None, ip, city, lat, lon)
+    speed_kmh = 0.0
+    is_anomaly = False
+    prev_event = None
+
+    if lat is not None and lon is not None:
+        prev_event = await db.scalar(
+            select(LoginEvent)
+            .where(
+                LoginEvent.user_id == user.id,
+                LoginEvent.is_anomaly.is_(False),
+                LoginEvent.lat.is_not(None),
+                LoginEvent.lon.is_not(None),
+            )
+            .order_by(desc(LoginEvent.created_at))
+            .limit(1)
+        )
+        if prev_event:
+            dist_km = _haversine_km(prev_event.lat, prev_event.lon, lat, lon)
+            if dist_km > 50.0:
+                prev_time = prev_event.created_at
+                if prev_time.tzinfo is None:
+                    prev_time = prev_time.replace(tzinfo=timezone.utc)
+                elapsed_hours = max((now - prev_time).total_seconds() / 3600.0, 1.0 / 3600.0)
+                speed_kmh = round(dist_km / elapsed_hours, 1)
+                if speed_kmh > 900.0:
+                    is_anomaly = True
+
+    db.add(
+        LoginEvent(
+            user_id=user.id,
+            city=city,
+            lat=lat,
+            lon=lon,
+            ip_address=ip,
+            speed_kmh=speed_kmh,
+            is_anomaly=is_anomaly,
+        )
+    )
+
+    if is_anomaly:
+        from_city = prev_event.city if prev_event and prev_event.city else "previous location"
+        await write_audit_log(
+            db,
+            event_type="auth.login_impossible_travel_blocked",
+            user_id=user.id,
+            org_id=mem.org_id if mem else None,
+            ip_address=ip,
+            meta={
+                "from_city": from_city,
+                "city": city,
+                "speed_kmh": speed_kmh,
+                "anomaly": True,
+            },
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=403,
+            detail=f"Impossible travel detected ({from_city} -> {city} at {speed_kmh:,.0f} km/h). Sign-in blocked.",
+        )
+
+    if used_recovery_code:
+        used_recovery_code.used = True
 
     access_token = create_access_token(str(user.id), user.email, org_id, role)
     raw_refresh = generate_opaque_token()
@@ -152,7 +258,7 @@ async def login(body: LoginReq, request: Request, response: Response, db: AsyncS
             token_hash=hash_token(raw_refresh),
             ip_address=ip,
             user_agent=request.headers.get("user-agent", "")[:255],
-            expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
         )
     )
     await write_audit_log(
@@ -161,22 +267,16 @@ async def login(body: LoginReq, request: Request, response: Response, db: AsyncS
         user_id=user.id,
         org_id=mem.org_id if mem else None,
         ip_address=ip,
-        meta={"city": city, "anomaly": geo_event.is_anomaly},
+        meta={"city": city, "anomaly": False},
     )
     await db.commit()
 
-    response.set_cookie(
-        key="aegis_refresh",
-        value=raw_refresh,
-        httponly=True,
-        samesite="lax",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-    )
+    _set_refresh_cookie(response, raw_refresh)
     return TokenRes(
         access_token=access_token,
         refresh_token=raw_refresh,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        anomaly_detected=geo_event.is_anomaly,
+        anomaly_detected=False,
     )
 
 
@@ -237,13 +337,7 @@ async def demo_login(request: Request, response: Response, db: AsyncSession = De
     )
     await db.commit()
 
-    response.set_cookie(
-        key="aegis_refresh",
-        value=raw_refresh,
-        httponly=True,
-        samesite="lax",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-    )
+    _set_refresh_cookie(response, raw_refresh)
     return TokenRes(
         access_token=access_token,
         refresh_token=raw_refresh,
@@ -281,7 +375,7 @@ async def refresh_tokens(
             meta={"family_id": str(session.family_id)},
         )
         await db.commit()
-        response.delete_cookie("aegis_refresh")
+        _clear_refresh_cookie(response)
         raise HTTPException(
             status_code=401,
             detail="Refresh token reuse detected. Entire session family revoked for security.",
@@ -311,13 +405,7 @@ async def refresh_tokens(
     )
     await db.commit()
 
-    response.set_cookie(
-        key="aegis_refresh",
-        value=new_raw,
-        httponly=True,
-        samesite="lax",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
-    )
+    _set_refresh_cookie(response, new_raw)
     return TokenRes(
         access_token=access_token,
         refresh_token=new_raw,
@@ -342,7 +430,7 @@ async def logout(
                 .values(revoked=True)
             )
             await db.commit()
-    response.delete_cookie("aegis_refresh")
+    _clear_refresh_cookie(response)
     return {"status": "logged_out"}
 
 
