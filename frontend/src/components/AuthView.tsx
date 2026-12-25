@@ -183,7 +183,7 @@ export default function AuthView({ theme, onToggleTheme, onAuthenticated }: Prop
                     className="field"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Vishal V"
+                    placeholder="Your full name"
                     required
                   />
                 </div>
