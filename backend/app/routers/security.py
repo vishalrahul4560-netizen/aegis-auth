@@ -1,4 +1,5 @@
 import json
+import math
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,27 @@ from app.models import (
 from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/security", tags=["Enterprise Security & IAM"])
+
+
+def _parse_float(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    earth_radius_km = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dphi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    )
+    return 2 * earth_radius_km * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
 class MfaCodeReq(BaseModel):
@@ -249,20 +271,87 @@ async def passkey_login_complete(
     except Exception as exc:
         raise HTTPException(status_code=401, detail=f"Passkey authentication failed: {exc}")
 
-    pk.sign_count = verified.new_sign_count
     mem = await db.scalar(select(OrgMembership).where(OrgMembership.user_id == user.id))
+    ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc)
+
+    city = request.headers.get("x-geo-city") or "Unknown"
+    lat = _parse_float(request.headers.get("x-geo-lat"))
+    lon = _parse_float(request.headers.get("x-geo-lon"))
+
+    speed_kmh = 0.0
+    is_anomaly = False
+    prev_event = None
+
+    if lat is not None and lon is not None:
+        prev_event = await db.scalar(
+            select(LoginEvent)
+            .where(
+                LoginEvent.user_id == user.id,
+                LoginEvent.is_anomaly.is_(False),
+                LoginEvent.lat.is_not(None),
+                LoginEvent.lon.is_not(None),
+            )
+            .order_by(desc(LoginEvent.created_at))
+            .limit(1)
+        )
+        if prev_event:
+            dist_km = _haversine_km(prev_event.lat, prev_event.lon, lat, lon)
+            if dist_km > 50.0:
+                prev_time = prev_event.created_at
+                if prev_time.tzinfo is None:
+                    prev_time = prev_time.replace(tzinfo=timezone.utc)
+                elapsed_hours = max((now - prev_time).total_seconds() / 3600.0, 1.0 / 3600.0)
+                speed_kmh = round(dist_km / elapsed_hours, 1)
+                if speed_kmh > 900.0:
+                    is_anomaly = True
+
+    db.add(
+        LoginEvent(
+            user_id=user.id,
+            city=city,
+            lat=lat,
+            lon=lon,
+            ip_address=ip,
+            speed_kmh=speed_kmh,
+            is_anomaly=is_anomaly,
+        )
+    )
+
+    if is_anomaly:
+        from_city = prev_event.city if prev_event and prev_event.city else "previous location"
+        await write_audit_log(
+            db,
+            event_type="auth.passkey_impossible_travel_blocked",
+            user_id=user.id,
+            org_id=mem.org_id if mem else None,
+            ip_address=ip,
+            meta={
+                "device_name": pk.device_name,
+                "from_city": from_city,
+                "city": city,
+                "speed_kmh": speed_kmh,
+                "anomaly": True,
+            },
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=403,
+            detail=f"Impossible travel detected ({from_city} -> {city} at {speed_kmh:,.0f} km/h). Passkey sign-in blocked.",
+        )
+
+    pk.sign_count = verified.new_sign_count
     access_token = create_access_token(
         str(user.id), user.email, str(mem.org_id) if mem else None, mem.role if mem else None
     )
     raw_refresh = generate_opaque_token()
-    ip = request.client.host if request.client else "unknown"
     db.add(
         RefreshSession(
             user_id=user.id,
             token_hash=hash_token(raw_refresh),
             ip_address=ip,
             user_agent=request.headers.get("user-agent", "")[:255],
-            expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+            expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
         )
     )
     await write_audit_log(
@@ -271,7 +360,7 @@ async def passkey_login_complete(
         user_id=user.id,
         org_id=mem.org_id if mem else None,
         ip_address=ip,
-        meta={"device_name": pk.device_name},
+        meta={"device_name": pk.device_name, "city": city, "anomaly": False},
     )
     await db.commit()
 
@@ -287,6 +376,7 @@ async def passkey_login_complete(
         "refresh_token": raw_refresh,
         "token_type": "Bearer",
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "anomaly_detected": False,
     }
 
 

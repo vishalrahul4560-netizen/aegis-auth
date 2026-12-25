@@ -107,29 +107,31 @@ export default function AuthView({ theme, onToggleTheme, onAuthenticated }: Prop
   }
 
   async function handlePasskeyLogin() {
-    if (!email.trim()) {
-      setError("Type your email in the Email address field above first, then click Passkey.");
-      return;
-    }
-    setError("");
-    setBusy(true);
-    try {
-      const options = await apiFetch("/security/passkeys/login/begin", {
-        method: "POST",
-        body: JSON.stringify({ email }),
-      });
-      const credential = await getPasskeyAssertion(options);
-      const res = await apiFetch("/security/passkeys/login/complete", {
-        method: "POST",
-        body: JSON.stringify({ email, credential }),
-      });
-      onAuthenticated(res.access_token, res.refresh_token, false);
-    } catch (err: any) {
-      setError(err.message || "Passkey sign-in failed");
-    } finally {
-      setBusy(false);
-    }
+  if (!email.trim()) {
+    setError("Type your email in the Email address field above first, then click Passkey.");
+    return;
   }
+  setError("");
+  setNotice("");
+  setBusy(true);
+  try {
+    const options = await apiFetch("/security/passkeys/login/begin", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+    const credential = await getPasskeyAssertion(options);
+    const res = await apiFetch("/security/passkeys/login/complete", {
+      method: "POST",
+      extraHeaders: geoHeaders(),
+      body: JSON.stringify({ email, credential }),
+    });
+    onAuthenticated(res.access_token, res.refresh_token, Boolean(res.anomaly_detected));
+  } catch (err: any) {
+    setError(err.message || "Passkey sign-in failed");
+  } finally {
+    setBusy(false);
+  }
+}
 
   async function handleDemoLogin() {
     setError("");
