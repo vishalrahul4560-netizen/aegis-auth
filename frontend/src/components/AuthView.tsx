@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { AlertCircle, Eye, EyeOff, Fingerprint, MapPin, Moon, Sun } from "lucide-react";
-import { apiFetch } from "../lib/api";
+import { useEffect, useState } from "react";
+import { AlertCircle, Eye, EyeOff, Fingerprint, Loader2, MapPin, Moon, Sun } from "lucide-react";
+import { apiFetch, warmupBackend } from "../lib/api";
 import { getPasskeyAssertion } from "../lib/webauthn";
 import Logo from "./Logo";
 
@@ -29,8 +29,29 @@ export default function AuthView({ theme, onToggleTheme, onAuthenticated }: Prop
   const [geoIdx, setGeoIdx] = useState(1);
   const [showGeo, setShowGeo] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (active && !settled) setWakingServer(true);
+    }, 1800);
+
+    warmupBackend().finally(() => {
+      settled = true;
+      clearTimeout(timer);
+      if (active) setWakingServer(false);
+    });
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   const geoHeaders = () => {
     const g = GEO_PRESETS[geoIdx];
@@ -143,6 +164,20 @@ export default function AuthView({ theme, onToggleTheme, onAuthenticated }: Prop
         </div>
 
         <div className="panel p-5">
+          {wakingServer && (
+            <div
+              className="mb-3.5 text-[12.5px] p-2.5 rounded flex items-start gap-2"
+              style={{
+                backgroundColor: "rgba(9, 105, 218, 0.08)",
+                border: "1px solid rgba(9, 105, 218, 0.35)",
+                color: "var(--accent)",
+              }}
+            >
+              <Loader2 size={15} className="shrink-0 mt-0.5 animate-spin" />
+              <span>Waking up free-tier server (~30s on first visit)...</span>
+            </div>
+          )}
+
           {error && (
             <div
               className="mb-3.5 text-[12.5px] p-2.5 rounded flex items-start gap-2"
@@ -267,7 +302,13 @@ export default function AuthView({ theme, onToggleTheme, onAuthenticated }: Prop
             )}
 
             <button type="submit" disabled={busy} className="btn-primary w-full mt-1">
-              {busy ? "Please wait..." : mode === "login" ? "Sign in" : "Create account"}
+              {busy
+                ? wakingServer
+                  ? "Waking server..."
+                  : "Please wait..."
+                : mode === "login"
+                  ? "Sign in"
+                  : "Create account"}
             </button>
           </form>
 
