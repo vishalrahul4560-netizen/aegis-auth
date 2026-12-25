@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.aegis_auth_pi.twa",
+        "sha256_cert_fingerprints": ["5E:A4:B2:63:C5:17:A9:2D:E1:D6:D7:7C:C0:A9:EF:37:56:B2:9F:A6:CE:87:D2:2C:9E:EA:86:DE:B5:98:C4:4D"]
+      }
+    }]
